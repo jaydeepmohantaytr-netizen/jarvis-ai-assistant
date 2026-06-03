@@ -4,6 +4,26 @@ const { app, BrowserWindow, ipcMain, shell, dialog, clipboard, nativeImage, sess
 const path = require('path');
 const fs = require('fs');
 const { PDFParse } = require('pdf-parse');
+
+// Load an optional project-root .env into process.env WITHOUT clobbering real
+// environment variables (zero-dependency). Must run before ./ollama is required
+// since that module reads OLLAMA_HOST at load time. Children we spawn (the
+// Python voice helper) inherit these too.
+(function loadDotEnv() {
+  try {
+    const txt = fs.readFileSync(path.join(__dirname, '..', '..', '.env'), 'utf8');
+    for (const line of txt.split(/\r?\n/)) {
+      const s = line.trim();
+      if (!s || s.startsWith('#')) continue;
+      const eq = s.indexOf('=');
+      if (eq === -1) continue;
+      const key = s.slice(0, eq).trim();
+      let val = s.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
+      if (key && !(key in process.env)) process.env[key] = val;
+    }
+  } catch {}
+})();
+
 const ollama = require('./ollama');
 const { spawn } = require('child_process');
 const WebSocket = require('ws');

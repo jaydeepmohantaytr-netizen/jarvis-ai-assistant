@@ -3,6 +3,31 @@ import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
+
+def _load_dotenv():
+    """Load an optional project-root .env into os.environ without overriding
+    variables already set in the real environment. Zero-dependency. Lets the
+    Python helper honour the same .env as the Electron app when run standalone."""
+    path = os.path.join(HERE, "..", ".env")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                key = key.strip()
+                val = val.strip().strip('"').strip("'")
+                if key:
+                    os.environ.setdefault(key, val)
+    except FileNotFoundError:
+        pass
+    except Exception:
+        pass
+
+
+_load_dotenv()
+
 # Piper TTS (standalone binary + voice model)
 PIPER_EXE   = os.path.join(HERE, "piper", "piper.exe")
 PIPER_DATA  = os.path.join(HERE, "piper", "espeak-ng-data")
