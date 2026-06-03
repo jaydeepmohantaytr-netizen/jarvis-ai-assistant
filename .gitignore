@@ -10,3 +10,7 @@ Thumbs.db
 voice/.venv/
 voice/models/
 **/__pycache__/
+
+# Internal working artifacts — kept local, not part of the published project
+.planning/
+.claude/
