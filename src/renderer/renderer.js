@@ -421,6 +421,11 @@ async function initOllama() {
                    || models.find((m) => m.name.startsWith('llama3.2')) || models[0];
     setModel(preferred.name);
     setHealth('online', 'System · Online');
+    // Pre-load models into VRAM so the first command/chat is instant.
+    try {
+      jarvis.ollamaWarm(fastModel());                       // the command interpreter
+      if (preferred.name !== fastModel()) jarvis.ollamaWarm(preferred.name);
+    } catch {}
   } catch (err) { setHealth('offline', 'Error: ' + err); }
 }
 function setModel(name) { currentModel = name; modelSelect.value = name; renderModelPanel(); updateTelemetryStatic(); }
@@ -509,7 +514,7 @@ reactor.addEventListener('click', () => {
   if (!streaming) setReactor(reactorRest());
 });
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { if (pendingAction) cancelRun(); document.querySelectorAll('.modal').forEach((m) => { m.hidden = true; }); const mm = $('modeMenu'); if (mm) mm.hidden = true; }
+  if (e.key === 'Escape') { if (pendingAction) cancelRun(); if (window.Study && Study.isOpen()) Study.close(); document.querySelectorAll('.modal').forEach((m) => { m.hidden = true; }); const mm = $('modeMenu'); if (mm) mm.hidden = true; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); input.focus(); }
 });
 $('confirmYes').addEventListener('click', confirmRun);
@@ -521,7 +526,7 @@ attachBtn.addEventListener('click', pickPDF);
 
 // Title-bar tools
 $('toolNew').addEventListener('click', newConversation);
-$('toolStudy').addEventListener('click', () => { setMode('study'); if (studyDoc) openStudyModal(); else pickPDF(); });
+$('toolStudy').addEventListener('click', () => { setMode('study'); if (window.Study && Study.isOpen()) return; pickPDF(); });
 $('toolScreen').addEventListener('click', () => send("What's on my screen?"));
 $('toolMemory').addEventListener('click', openMemModal);
 $('toolSettings').addEventListener('click', openSetModal);
@@ -532,78 +537,15 @@ $('winMax').onclick = () => jarvis.windowMaximize();
 $('winClose').onclick = () => jarvis.windowClose();
 
 /* ------------------------------------------------------------------ */
-/* Study tutor (PDF -> summary / notes / quiz / flashcards)            */
+/* Study tutor — delegated to window.Study (study.js + srs.js)         */
+/* The heavy lifting (7 flashcard types + spaced repetition, adaptive  */
+/* quizzes, insights, boss battle) lives in study.js. Here we just     */
+/* pick a PDF and hand it over. escHtml + parseJSONblock are kept      */
+/* because requestConfirm() and maybeExtractMemory() still use them.   */
 /* ------------------------------------------------------------------ */
-let studyDoc = null;
-let studyGen = {};
-let studyTab = 'summary';
-let flashArr = [], flashIdx = 0;
+const escHtml = (s) => String(s == null ? '' : s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 
-const STUDY_PROMPTS = {
-  summary: (t) => `Summarize this document into clear, well-organized key points a student can revise from. Use Markdown headings and bullets. Stay faithful to the document.\n\nDOCUMENT:\n${t}`,
-  notes:   (t) => `Create concise structured study notes from this document: Markdown headings, bullet points, key terms in **bold**, and short examples where helpful.\n\nDOCUMENT:\n${t}`,
-  quiz:    (t) => `Create 6 multiple-choice questions testing understanding of this document. Respond with ONLY a JSON array, no prose, no code fence. Format: [{"q":"question","options":["A","B","C","D"],"answer":0}] where answer is the 0-based index of the correct option.\n\nDOCUMENT:\n${t}`,
-  flash:   (t) => `Create 8 study flashcards from this document. Respond with ONLY a JSON array, no prose, no code fence. Format: [{"front":"term or question","back":"concise answer"}].\n\nDOCUMENT:\n${t}`,
-};
-const tabLabel = (t) => ({ summary: 'Summary', notes: 'Notes', quiz: 'Quiz', flash: 'Flashcards' }[t] || t);
-const escHtml = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
-
-function studyModel() {
-  const o = [...modelSelect.options].find((x) => x.value.startsWith('qwen2.5') && !/vl/i.test(x.value));
-  return o ? o.value : currentModel;
-}
-function docText() { return (studyDoc.text || '').slice(0, 18000); }
-
-async function pickPDF() {
-  const doc = await jarvis.pdfPick();
-  if (!doc) return;
-  if (doc.error) return toast('PDF error: ' + doc.error);
-  if (!doc.text || doc.text.trim().length < 40) return toast('No selectable text in that PDF (scanned?).');
-  studyDoc = doc; studyGen = {};
-  setMode('study');
-  openStudyModal();
-}
-function openStudyModal() {
-  if (!studyDoc) return toast('Load a PDF first (tap 📎).');
-  $('studyTitle').textContent = `✦ ${studyDoc.name} · ${studyDoc.pages} pages`;
-  $('studyModal').hidden = false;
-  selectStudyTab(studyTab || 'summary');
-}
-function selectStudyTab(tab) {
-  studyTab = tab;
-  document.querySelectorAll('.study-tab').forEach((t) => t.classList.toggle('is-active', t.dataset.tab === tab));
-  renderStudyTab();
-}
-function renderStudyTab() {
-  const body = $('studyBody');
-  if (studyGen[studyTab]) { renderStudyContent(studyTab); return; }
-  body.innerHTML = `<div class="study-gen"><p>Generate <b>${tabLabel(studyTab)}</b> from<br><b>${escHtml(studyDoc.name)}</b>?</p><button class="study-genbtn" id="studyGenBtn">Generate ${tabLabel(studyTab)}</button></div>`;
-  $('studyGenBtn').addEventListener('click', () => generateStudy(studyTab));
-}
-function generateStudy(tab) {
-  const body = $('studyBody');
-  body.innerHTML = `<div class="study-loading"><div class="orb orb--voice"><div class="orb__core"></div><div class="orb__ring"></div></div><p>Generating ${tabLabel(tab)}…</p></div>`;
-  let acc = '';
-  jarvis.chat(
-    { model: studyModel(), messages: [{ role: 'user', content: STUDY_PROMPTS[tab](docText()) }], options: { temperature: 0.4, num_ctx: 8192 } },
-    {
-      onChunk: (ch) => { acc += ch; if (tab === 'summary' || tab === 'notes') body.innerHTML = '<div class="study-md">' + window.renderMarkdown(acc) + '</div>'; },
-      onDone: () => { studyGen[tab] = acc; if (studyTab === tab) renderStudyContent(tab); },
-      onError: (e) => { body.innerHTML = '<div class="study-err">⚠ ' + escHtml(String(e)) + '</div>'; },
-    }
-  );
-}
-function renderStudyContent(tab) {
-  const body = $('studyBody');
-  const raw = studyGen[tab];
-  if (tab === 'summary' || tab === 'notes') {
-    body.innerHTML = '<div class="study-md">' + window.renderMarkdown(raw) + '</div>' + regenBtn(tab);
-    addCopyButtons(body); bindRegen(tab); return;
-  }
-  const data = parseJSONblock(raw);
-  if (tab === 'quiz') renderQuiz(data);
-  else if (tab === 'flash') renderFlash(data);
-}
+// Robust JSON-array extractor (memory extraction + study fallback).
 function parseJSONblock(s) {
   s = String(s).replace(/```json/gi, '').replace(/```/g, '').trim();
   const tryParse = (x) => { try { return JSON.parse(x); } catch { return null; } };
@@ -615,68 +557,15 @@ function parseJSONblock(s) {
   if (start >= 0 && lastObj > start) r = tryParse(s.slice(start, lastObj + 1) + ']');
   return r || null;
 }
-function regenBtn(tab) { return `<div class="study-regen"><button class="study-regen__btn" data-regen="${tab}">↻ Regenerate</button></div>`; }
-function bindRegen(tab) {
-  const b = $('studyBody').querySelector(`[data-regen="${tab}"]`);
-  if (b) b.addEventListener('click', () => { delete studyGen[tab]; generateStudy(tab); });
-}
-function studyErrHtml(tab) { return '<div class="study-err">Could not read the generated ' + tabLabel(tab) + '.</div>' + regenBtn(tab); }
 
-function renderQuiz(arr) {
-  const body = $('studyBody');
-  if (!Array.isArray(arr) || !arr.length) { body.innerHTML = studyErrHtml('quiz'); bindRegen('quiz'); return; }
-  let html = '<div class="quiz">';
-  arr.forEach((q, i) => {
-    html += `<div class="quiz-q" data-ans="${q.answer}"><div class="quiz-q__t">${i + 1}. ${escHtml(q.q)}</div><div class="quiz-opts">`;
-    (q.options || []).forEach((o, j) => { html += `<button class="quiz-opt" data-j="${j}">${escHtml(o)}</button>`; });
-    html += '</div></div>';
-  });
-  html += '<div class="quiz-score" id="quizScore"></div></div>' + regenBtn('quiz');
-  body.innerHTML = html;
-  bindRegen('quiz');
-  let answered = 0, correct = 0;
-  body.querySelectorAll('.quiz-q').forEach((qel) => {
-    const ans = +qel.dataset.ans;
-    qel.querySelectorAll('.quiz-opt').forEach((opt) => {
-      opt.addEventListener('click', () => {
-        if (qel.classList.contains('done')) return;
-        qel.classList.add('done');
-        if (+opt.dataset.j === ans) { opt.classList.add('right'); correct++; }
-        else { opt.classList.add('wrong'); const r = qel.querySelector(`.quiz-opt[data-j="${ans}"]`); if (r) r.classList.add('right'); }
-        if (++answered === arr.length) $('quizScore').textContent = `Score: ${correct}/${arr.length}`;
-      });
-    });
-  });
+async function pickPDF() {
+  const doc = await jarvis.pdfPick();
+  if (!doc) return;
+  if (doc.error) return toast('PDF error: ' + doc.error);
+  if (!doc.text || doc.text.trim().length < 40) return toast('No selectable text in that PDF (scanned?).');
+  if (window.Study) { setMode('study'); window.Study.open(doc); }
+  else toast('Study module failed to load.');
 }
-function renderFlash(arr) {
-  const body = $('studyBody');
-  if (!Array.isArray(arr) || !arr.length) { body.innerHTML = studyErrHtml('flash'); bindRegen('flash'); return; }
-  flashArr = arr; flashIdx = 0;
-  body.innerHTML = `<div class="flash">
-      <div class="flash-card" id="flashCard"><div class="flash-inner">
-        <div class="flash-front" id="flashFront"></div><div class="flash-back" id="flashBack"></div>
-      </div></div>
-      <div class="flash-ctrls"><button id="flashPrev">‹</button><span id="flashCount"></span><button id="flashNext">›</button></div>
-      <p class="flash-hint">click card to flip</p>
-    </div>` + regenBtn('flash');
-  bindRegen('flash');
-  const card = $('flashCard');
-  card.addEventListener('click', () => card.classList.toggle('flipped'));
-  $('flashPrev').addEventListener('click', (e) => { e.stopPropagation(); flashIdx = (flashIdx - 1 + flashArr.length) % flashArr.length; showFlash(); });
-  $('flashNext').addEventListener('click', (e) => { e.stopPropagation(); flashIdx = (flashIdx + 1) % flashArr.length; showFlash(); });
-  showFlash();
-}
-function showFlash() {
-  const c = flashArr[flashIdx] || {};
-  $('flashCard').classList.remove('flipped');
-  $('flashFront').textContent = c.front || '';
-  $('flashBack').textContent = c.back || '';
-  $('flashCount').textContent = `${flashIdx + 1} / ${flashArr.length}`;
-}
-
-$('studyTabs').addEventListener('click', (e) => { const t = e.target.closest('.study-tab'); if (t) selectStudyTab(t.dataset.tab); });
-$('studyClose').addEventListener('click', () => { $('studyModal').hidden = true; });
-$('studyModal').addEventListener('click', (e) => { if (e.target.id === 'studyModal') $('studyModal').hidden = true; });
 
 /* ------------------------------------------------------------------ */
 /* Modes + assistant memory                                            */
@@ -995,6 +884,8 @@ renderModeMenu();
 $('interactText').textContent = INTERACT_LABEL[interaction];
 loadMemory();
 if (window.Reactor) Reactor.init();
+window.__toast = toast;                 // let study.js surface toasts
+if (window.Study) Study.init();
 renderModelPanel();
 initOllama();
 initVoice();

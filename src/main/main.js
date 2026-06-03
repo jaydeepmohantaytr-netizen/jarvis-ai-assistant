@@ -63,6 +63,8 @@ app.whenReady().then(() => {
   // Warm the app index off the critical path so the first "open X" is instant.
   setTimeout(() => { try { appIndex(); } catch {} }, 1200);
   setTimeout(() => { try { rescheduleAll(); } catch {} }, 1500);
+  // Warm the persistent PowerShell so the first PC-control command is fast too.
+  setTimeout(() => { try { warmPS(); } catch {} }, 1800);
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
@@ -87,6 +89,7 @@ ipcMain.on('window:close', () => mainWindow?.close());
 /* ------------------------------------------------------------------ */
 ipcMain.handle('ollama:status', () => ollama.status());
 ipcMain.handle('ollama:models', () => ollama.listModels());
+ipcMain.handle('ollama:warm', (_e, model) => ollama.warm(model));
 
 ipcMain.on('chat:send', async (event, { requestId, model, messages, options }) => {
   const controller = new AbortController();
@@ -435,8 +438,86 @@ ipcMain.handle('sys:visionGrab', async () => {
 /* General system control — run a PowerShell command (the "do          */
 /* anything" engine). The renderer decides what to send and gates      */
 /* destructive commands behind a confirmation, so this just executes.  */
+/*                                                                      */
+/* LATENCY: cold-spawning powershell.exe per command costs ~100-300ms. */
+/* We keep ONE long-lived PowerShell process and pipe one-liners to it  */
+/* over stdin, framed with unique markers so we can read back each      */
+/* command's output + success. Commands are serialized through a queue. */
+/* If the warm process is unavailable it falls back to a cold spawn.    */
 /* ------------------------------------------------------------------ */
-function runPS(command, timeoutMs = 20000) {
+const PS_OUT = '<<JV_OUT>>';
+const PS_DONE = '<<JV_DONE>>';
+let psProc = null;
+let psBuf = '';
+let psQueue = [];      // pending { resolve, timer }
+let psCurrent = null;  // in-flight command
+
+function startPS() {
+  try {
+    psProc = spawn('powershell',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', '-'],
+      { windowsHide: true });
+  } catch { psProc = null; return null; }
+  psBuf = '';
+  psProc.stdout.on('data', (d) => { psBuf += d.toString(); drainPS(); });
+  psProc.stderr.on('data', () => {});   // merged into stdout via *>&1 below
+  const die = () => {
+    const cur = psCurrent; psCurrent = null;
+    try { psProc && psProc.kill(); } catch {}
+    psProc = null; psBuf = '';
+    if (cur) { clearTimeout(cur.timer); cur.resolve({ ok: false, error: 'powershell exited' }); }
+    // pending commands fall back to cold spawn on next call
+    const pending = psQueue.splice(0); for (const q of pending) q.cold();
+  };
+  psProc.on('exit', die);
+  psProc.on('error', die);
+  return psProc;
+}
+
+function drainPS() {
+  if (!psCurrent) return;
+  const marker = psBuf.indexOf(PS_DONE);
+  if (marker === -1) return;
+  const lineEnd = psBuf.indexOf('\n', marker);
+  if (lineEnd === -1) return;                       // wait for the full DONE line
+  const doneLine = psBuf.slice(marker, lineEnd).trim();
+  let raw = psBuf.slice(0, marker);
+  psBuf = psBuf.slice(lineEnd + 1);
+  const oi = raw.indexOf(PS_OUT);
+  let out = oi !== -1 ? raw.slice(oi + PS_OUT.length) : raw;
+  out = out.replace(/^\r?\n/, '').trimEnd();
+  if (out.length > 8000) out = out.slice(0, 8000);
+  const ok = /True\s*$/.test(doneLine);
+  const cur = psCurrent; psCurrent = null;
+  clearTimeout(cur.timer);
+  cur.resolve({ ok, out, err: ok ? '' : out, code: ok ? 0 : 1 });
+  pumpPS();
+}
+
+function pumpPS() {
+  if (psCurrent || !psQueue.length) return;
+  if (!psProc && !startPS()) { const q = psQueue.shift(); return q.cold(); }
+  const q = psQueue.shift();
+  psCurrent = q;
+  q.timer = setTimeout(() => {
+    if (psCurrent === q) {
+      psCurrent = null;
+      try { psProc && psProc.kill(); } catch {}   // a hung command — restart the shell
+      psProc = null; psBuf = '';
+      q.resolve({ ok: false, error: 'timed out' });
+      pumpPS();
+    }
+  }, q.timeoutMs);
+  // One framed statement: run the command, capture all streams, emit markers.
+  const wrapped =
+    `try{$o=@(& {${q.command}} 2>&1)|Out-String;Write-Output '${PS_OUT}';Write-Output $o;Write-Output ('${PS_DONE}'+$?)}` +
+    `catch{Write-Output '${PS_OUT}';Write-Output $_.Exception.Message;Write-Output '${PS_DONE}False'}\n`;
+  try { psProc.stdin.write(wrapped); }
+  catch { psCurrent = null; clearTimeout(q.timer); q.cold(); }
+}
+
+// Cold fallback: spawn a one-shot PowerShell (original behavior).
+function runPSCold(command, timeoutMs = 20000) {
   return new Promise((resolve) => {
     let done = false;
     const finish = (r) => { if (!done) { done = true; resolve(r); } };
@@ -453,7 +534,21 @@ function runPS(command, timeoutMs = 20000) {
   });
 }
 
+// Multi-line commands can't be framed over the warm stdin protocol — use cold.
+function runPS(command, timeoutMs = 20000) {
+  if (/[\r\n]/.test(command)) return runPSCold(command, timeoutMs);
+  return new Promise((resolve) => {
+    psQueue.push({ command, timeoutMs, resolve, timer: null, cold: () => runPSCold(command, timeoutMs).then(resolve) });
+    pumpPS();
+  });
+}
+
+// Warm the shell at startup so the very first command is fast too.
+function warmPS() { try { runPS('1'); } catch {} }
+
 ipcMain.handle('sys:exec', (_e, command) => {
   if (typeof command !== 'string' || !command.trim()) return { ok: false, error: 'empty command' };
   return runPS(command);
 });
+
+app.on('before-quit', () => { try { psProc && psProc.kill(); } catch {} });

@@ -31,6 +31,7 @@ contextBridge.exposeInMainWorld('jarvis', {
   // ---- Ollama (the brain) ----
   ollamaStatus: () => ipcRenderer.invoke('ollama:status'),
   listModels: () => ipcRenderer.invoke('ollama:models'),
+  ollamaWarm: (model) => ipcRenderer.invoke('ollama:warm', model),
 
   /**
    * Start a streaming chat.

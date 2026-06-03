@@ -8,3 +8,4 @@ websockets           # local WebSocket bridge to Electron
 faster-whisper       # speech-to-text (CTranslate2 backend, CPU or CUDA)
 openwakeword         # "hey jarvis" wake word detection (ONNX)
 onnxruntime          # inference backend for wake word + VAD
+scipy                # used by selftest.py (wav read + resample); diagnostics only

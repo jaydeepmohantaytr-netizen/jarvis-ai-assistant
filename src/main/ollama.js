@@ -52,6 +52,9 @@ async function chatStream({ model, messages, options }, onChunk, signal) {
       model,
       messages,
       stream: true,
+      // Keep the model resident in VRAM for 30 min after each call so the next
+      // command/chat doesn't pay a cold reload — big latency win on repeat use.
+      keep_alive: '30m',
       options: options || { temperature: 0.7 },
     }),
     signal,
@@ -92,4 +95,22 @@ async function chatStream({ model, messages, options }, onChunk, signal) {
   }
 }
 
-module.exports = { status, listModels, chatStream, OLLAMA_HOST };
+/**
+ * Pre-load a model into memory without generating anything, so the first real
+ * request is fast. Ollama loads the model when sent an empty prompt + keep_alive.
+ */
+async function warm(model) {
+  if (!model) return { ok: false };
+  try {
+    const res = await fetch(`${OLLAMA_HOST}/api/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, prompt: '', keep_alive: '30m' }),
+    });
+    return { ok: res.ok };
+  } catch {
+    return { ok: false };
+  }
+}
+
+module.exports = { status, listModels, chatStream, warm, OLLAMA_HOST };
