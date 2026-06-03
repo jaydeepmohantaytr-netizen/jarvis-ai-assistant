@@ -1,0 +1,10 @@
+# JARVIS voice helper — Python dependencies
+# Deliberately NO PyTorch: keeps the install small and fast.
+# TTS is handled by the standalone Piper binary (downloaded separately).
+
+numpy
+sounddevice          # microphone capture (bundles PortAudio on Windows)
+websockets           # local WebSocket bridge to Electron
+faster-whisper       # speech-to-text (CTranslate2 backend, CPU or CUDA)
+openwakeword         # "hey jarvis" wake word detection (ONNX)
+onnxruntime          # inference backend for wake word + VAD

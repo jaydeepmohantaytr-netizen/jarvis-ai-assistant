@@ -1,0 +1,21 @@
+{
+  "name": "future-jarvis",
+  "productName": "Future Jarvis",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-first voice AI assistant (Jarvis) built with Electron + Ollama + local speech.",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev"
+  },
+  "author": "Jaydeep",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^42.3.0"
+  },
+  "dependencies": {
+    "pdf-parse": "^2.4.5",
+    "ws": "^8.21.0"
+  }
+}

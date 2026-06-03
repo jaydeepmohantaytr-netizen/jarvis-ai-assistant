@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'self'; media-src 'self';" />
+  <title>J.A.R.V.I.S. — ARC REACTOR OS</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="hud">
+  <!-- Global visual overlays -->
+  <div class="hud-grid"></div>
+  <canvas id="reactorParticles" class="hud-particles"></canvas>
+  <div class="hud-scanlines"></div>
+  <div class="hud-scan-moving"></div>
+
+  <!-- ===================== Top bar ===================== -->
+  <header class="hud-top">
+    <div class="hud-top__left">
+      <span class="hud-brand">J.A.R.V.I.S.</span>
+      <span class="hud-sub">ARC-REACTOR-OS</span>
+      <button class="hud-mode" id="modeBtn">
+        <span class="hud-mode__val" id="modeValue">General</span><span class="hud-mode__caret">▾</span>
+        <div class="mode-menu" id="modeMenu" hidden></div>
+      </button>
+    </div>
+    <div class="hud-top__right">
+      <button class="hud-icon" id="toolNew" title="New conversation">✛</button>
+      <button class="hud-icon" id="toolStudy" title="Study a PDF">✦</button>
+      <button class="hud-icon" id="toolScreen" title="See my screen">◉</button>
+      <button class="hud-icon" id="toolMemory" title="Memory">▤</button>
+      <button class="hud-icon" id="toolSettings" title="Settings">⚙</button>
+      <div class="hud-status" id="health" title="Click to reconnect">
+        <span class="hud-status__dot"></span><span id="healthText">checking…</span>
+      </div>
+      <div class="winctl">
+        <button id="winMin" class="winctl__btn" title="Minimize">&#xE921;</button>
+        <button id="winMax" class="winctl__btn" title="Maximize">&#xE922;</button>
+        <button id="winClose" class="winctl__btn winctl__btn--close" title="Close">&#xE8BB;</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================== HUD main ===================== -->
+  <main class="hud-main">
+    <!-- LEFT: system telemetry -->
+    <aside class="hud-panel hud-left">
+      <span class="bracket tl"></span><span class="bracket tr"></span><span class="bracket bl"></span><span class="bracket br"></span>
+      <div class="hud-panel__head">◴ SYSTEM TELEMETRY</div>
+      <div class="tel">
+        <div class="tel-row"><div class="tel-row__top"><span>CPU LOAD</span><b id="telCpu">—</b></div><div class="tel-bar"><i id="telCpuBar"></i></div></div>
+        <div class="tel-row"><div class="tel-row__top"><span>ENERGY · BATTERY</span><b id="telBatt">—</b></div><div class="tel-bar"><i id="telBattBar"></i></div></div>
+        <div class="tel-row"><div class="tel-row__top"><span>MEMORY</span><b id="telMem">—</b></div><div class="tel-bar"><i id="telMemBar"></i></div></div>
+        <div class="tel-line"><span>MODE</span><b class="tel-badge" id="telMode">GENERAL</b></div>
+        <div class="tel-line"><span>NEURAL LINK</span><span class="tel-link" id="telNeural"><i></i> …</span></div>
+      </div>
+      <div class="tel-stream">
+        <p>SYNCING_DATA_STREAM… [OK]</p>
+        <p id="telModel">MODEL: —</p>
+        <p id="telDevice">STT: —</p>
+      </div>
+    </aside>
+
+    <!-- CENTER: arc reactor -->
+    <section class="hud-center">
+      <div class="cap cap--user" id="capUser"></div>
+      <button class="reactor" id="reactor" data-state="idle" title="Tap to interrupt">
+        <span class="r-ring r-ring--pulse"></span>
+        <span class="r-ring r-ring--dash"></span>
+        <svg class="r-ring r-svg r-svg--a" viewBox="0 0 100 100"><circle cx="50" cy="50" r="46" fill="none" stroke="#6fd7d6" stroke-dasharray="15 5" stroke-width="1"/></svg>
+        <svg class="r-ring r-svg r-svg--b" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="none" stroke="#00fbfb" stroke-dasharray="2 9" stroke-width="2"/></svg>
+        <span class="r-cross"><i></i><i></i><i></i><i></i><b></b></span>
+        <span class="r-core" id="reactorCore"><b class="r-core__glow"></b><b class="r-core__detail"></b></span>
+        <span class="r-label">ARC_CORE_V85</span>
+      </button>
+      <div class="r-status" id="status">BOOTING</div>
+      <div class="cap cap--ai" id="capAI"></div>
+    </section>
+
+    <!-- RIGHT: AI model selector + vocal status -->
+    <aside class="hud-panel hud-right">
+      <span class="bracket tl"></span><span class="bracket tr"></span><span class="bracket bl"></span><span class="bracket br"></span>
+      <div class="hud-panel__head">◈ AI MODEL SELECTOR</div>
+      <div class="models" id="modelPanel"></div>
+      <div class="vocal">
+        <div class="vocal__head">VOCAL INTERFACE STATUS</div>
+        <div class="vocal__bars" id="vocalBars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Hidden compatibility elements (logic relies on these; never shown) -->
+  <div hidden aria-hidden="true">
+    <select id="modelSelect"></select>
+    <textarea id="input"></textarea>
+    <button id="sendBtn" class="composer__send"></button>
+    <button id="micBtn" class="composer__icon"></button>
+    <button id="attachBtn"></button>
+    <button id="interactBtn"><span id="interactText"></span></button>
+  </div>
+
+  <!-- Study modal -->
+  <div class="modal" id="studyModal" hidden>
+    <div class="modal__card modal__card--study">
+      <div class="modal__head">
+        <span id="studyTitle">✦ Study</span>
+        <button class="modal__close" id="studyClose" aria-label="Close">×</button>
+      </div>
+      <div class="study-tabs" id="studyTabs">
+        <button class="study-tab is-active" data-tab="summary">Summary</button>
+        <button class="study-tab" data-tab="notes">Notes</button>
+        <button class="study-tab" data-tab="quiz">Quiz</button>
+        <button class="study-tab" data-tab="flash">Flashcards</button>
+      </div>
+      <div class="study-body" id="studyBody"></div>
+    </div>
+  </div>
+
+  <!-- Settings modal -->
+  <div class="modal" id="setModal" hidden>
+    <div class="modal__card modal__card--set">
+      <div class="modal__head"><span>⚙ Settings</span><button class="modal__close" id="setClose" aria-label="Close">×</button></div>
+      <div class="set-body">
+        <div class="set-row"><label>Microphone</label>
+          <div class="seg" id="setInteract">
+            <button data-v="both">Voice On</button><button data-v="text">Muted</button>
+          </div>
+        </div>
+        <div class="set-row"><label>Model</label><select id="setModel"></select></div>
+        <div class="set-row"><label>Speech engine</label><span id="setDevice" class="set-val">starting…</span></div>
+        <div class="set-row"><label>Listening</label><span class="set-val">Always-on · no wake word</span></div>
+        <div class="set-sep"></div>
+        <div class="set-row"><label>Memory</label><button class="set-btn" id="setMemBtn">Open Memory…</button></div>
+        <div class="set-row"><label>Conversation</label><button class="set-btn set-btn--danger" id="setClearConvs">Reset</button></div>
+        <div class="set-sep"></div>
+        <div class="set-about">JARVIS · 100% local<br>Ollama brain · Whisper STT (GPU) · Piper voice<br><span id="setVer">v0.3 · ARC-REACTOR-OS</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Memory modal -->
+  <div class="modal" id="memModal" hidden>
+    <div class="modal__card">
+      <div class="modal__head">
+        <span>🧠 What JARVIS remembers about you</span>
+        <button class="modal__close" id="memClose" aria-label="Close">×</button>
+      </div>
+      <div class="modal__add">
+        <input id="memInput" type="text" placeholder="Tell JARVIS something to remember…" />
+        <button id="memAddBtn">Add</button>
+      </div>
+      <div class="mem-list" id="memList"></div>
+      <div class="modal__foot"><button id="memClearBtn" class="link-danger">Clear all</button></div>
+    </div>
+  </div>
+
+  <!-- Confirmation banner for risky/destructive commands -->
+  <div class="confirmbar" id="confirmBar" hidden>
+    <div class="confirmbar__body">
+      <div class="confirmbar__title">⚠ Run this command?</div>
+      <code class="confirmbar__cmd" id="confirmCmd"></code>
+    </div>
+    <div class="confirmbar__btns">
+      <button class="cbtn cbtn--run" id="confirmYes">Run</button>
+      <button class="cbtn" id="confirmNo">Cancel</button>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="markdown.js"></script>
+  <script src="reactor.js"></script>
+  <script src="renderer.js"></script>
+</body>
+</html>

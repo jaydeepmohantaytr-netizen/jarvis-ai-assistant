@@ -1,0 +1,12 @@
+node_modules/
+dist/
+out/
+*.log
+.env
+.DS_Store
+Thumbs.db
+
+# Local voice runtime (Phase 1+)
+voice/.venv/
+voice/models/
+**/__pycache__/
